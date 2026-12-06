@@ -39,7 +39,11 @@ NS_ASSUME_NONNULL_BEGIN
 #endif
 
 
+// The methods that take a block exist where the compiler has Blocks (not for the ppc slice of Darling, whose compiler
+// has none, as Mac OS X 10.5 had none).
+#if defined(__BLOCKS__)
 typedef int(^FMDBExecuteStatementsCallbackBlock)(NSDictionary *resultsDictionary);
+#endif
 
 typedef NS_ENUM(int, FMDBCheckpointMode) {
     FMDBCheckpointModePassive  = 0, // SQLITE_CHECKPOINT_PASSIVE,
@@ -548,7 +552,9 @@ typedef NS_ENUM(int, FMDBCheckpointMode) {
 
  */
 
+#if defined(__BLOCKS__)
 - (BOOL)executeStatements:(NSString *)sql withResultBlock:(__attribute__((noescape)) FMDBExecuteStatementsCallbackBlock _Nullable)block;
+#endif
 
 /** Last insert rowid
  
@@ -1055,7 +1061,9 @@ typedef NS_ENUM(int, FMDBCheckpointMode) {
  
  */
 
+#if defined(__BLOCKS__)
 - (NSError * _Nullable)inSavePoint:(__attribute__((noescape)) void (^)(BOOL *rollback))block;
+#endif
 
 
 ///-----------------
@@ -1153,9 +1161,11 @@ typedef NS_ENUM(int, FMDBCheckpointMode) {
  @see [sqlite3_create_function()](http://sqlite.org/c3ref/create_function.html)
  */
 
+#if defined(__BLOCKS__)
 - (void)makeFunctionNamed:(NSString *)name arguments:(int)arguments block:(void (^)(void *context, int argc, void * _Nonnull * _Nonnull argv))block;
 
 - (void)makeFunctionNamed:(NSString *)name maximumArguments:(int)count withBlock:(void (^)(void *context, int argc, void * _Nonnull * _Nonnull argv))block __deprecated_msg("Use makeFunctionNamed:arguments:block:");
+#endif
 
 typedef NS_ENUM(int, SqliteValueType) {
     SqliteValueTypeInteger = 1,

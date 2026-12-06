@@ -1,4 +1,5 @@
 #import "FMDatabase.h"
+#include <pthread.h>
 #import <unistd.h>
 #import <objc/runtime.h>
 
@@ -14,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (FMResultSet * _Nullable)executeQuery:(NSString *)sql withArgumentsInArray:(NSArray * _Nullable)arrayArgs orDictionary:(NSDictionary * _Nullable)dictionaryArgs orVAList:(va_list)args;
 - (BOOL)executeUpdate:(NSString *)sql error:(NSError * _Nullable __autoreleasing *)outErr withArgumentsInArray:(NSArray * _Nullable)arrayArgs orDictionary:(NSDictionary * _Nullable)dictionaryArgs orVAList:(va_list)args;
+// sqlite3_exec() of the statements, with the callback it calls for each row
+- (BOOL)executeStatements:(NSString *)sql callback:(int (* _Nullable)(void *, int, char **, char **))callback context:(void * _Nullable)context;
 
 NS_ASSUME_NONNULL_END
 
@@ -106,26 +109,26 @@ NS_ASSUME_NONNULL_END
 // /* need to make sure to do X with FMDB version 2.4 or later */
 // if ([FMDatabase FMDBVersion] >= 0x0240) { … }
 
+static SInt32 FMDBVersionVal = 0;
+
+static void FMDBComputeVersion(void) {
+    NSString *prodVersion = [FMDatabase FMDBUserVersion];
+    
+    if ([[prodVersion componentsSeparatedByString:@"."] count] < 3) {
+        prodVersion = [prodVersion stringByAppendingString:@".0"];
+    }
+    
+    NSString *junk = [prodVersion stringByReplacingOccurrencesOfString:@"." withString:@""];
+    
+    char *e = nil;
+    FMDBVersionVal = (int) strtoul([junk UTF8String], &e, 16);
+}
+
 + (SInt32)FMDBVersion {
     
     // we go through these hoops so that we only have to change the version number in a single spot.
-    static dispatch_once_t once;
-    static SInt32 FMDBVersionVal = 0;
-    
-    dispatch_once(&once, ^{
-        NSString *prodVersion = [self FMDBUserVersion];
-        
-        if ([[prodVersion componentsSeparatedByString:@"."] count] < 3) {
-            prodVersion = [prodVersion stringByAppendingString:@".0"];
-        }
-        
-        NSString *junk = [prodVersion stringByReplacingOccurrencesOfString:@"." withString:@""];
-        
-        char *e = nil;
-        FMDBVersionVal = (int) strtoul([junk UTF8String], &e, 16);
-        
-    });
-    
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, FMDBComputeVersion);
     return FMDBVersionVal;
 }
 
@@ -380,12 +383,13 @@ static int FMDBDatabaseBusyHandler(void *f, int count) {
     
     NSMutableSet* statements = [_cachedStatements objectForKey:query];
     
-    return [[statements objectsPassingTest:^BOOL(FMStatement* statement, BOOL *stop) {
-        
-        *stop = ![statement inUse];
-        return *stop;
-        
-    }] anyObject];
+    // the first statement that is not in use
+    for (FMStatement *statement in statements) {
+        if (![statement inUse]) {
+            return statement;
+        }
+    }
+    return nil;
 }
 
 
@@ -1269,6 +1273,7 @@ static int FMDBDatabaseBusyHandler(void *f, int count) {
 }
 
 
+#if defined(__BLOCKS__)
 int FMDBExecuteBulkSQLCallback(void *theBlockAsVoid, int columns, char **values, char **names); // shhh clang.
 int FMDBExecuteBulkSQLCallback(void *theBlockAsVoid, int columns, char **values, char **names) {
     
@@ -1290,16 +1295,24 @@ int FMDBExecuteBulkSQLCallback(void *theBlockAsVoid, int columns, char **values,
     return execCallbackBlock(dictionary);
 }
 
+#endif
+
 - (BOOL)executeStatements:(NSString *)sql {
-    return [self executeStatements:sql withResultBlock:nil];
+    return [self executeStatements:sql callback:NULL context:NULL];
 }
 
+#if defined(__BLOCKS__)
 - (BOOL)executeStatements:(NSString *)sql withResultBlock:(__attribute__((noescape)) FMDBExecuteStatementsCallbackBlock)block {
+    return [self executeStatements:sql callback:block ? FMDBExecuteBulkSQLCallback : NULL context:(__bridge void *)(block)];
+}
+#endif
+
+- (BOOL)executeStatements:(NSString *)sql callback:(int (*)(void *, int, char **, char **))callback context:(void *)context {
     
     int rc;
     char *errmsg = nil;
     
-    rc = sqlite3_exec([self sqliteHandle], [sql UTF8String], block ? FMDBExecuteBulkSQLCallback : nil, (__bridge void *)(block), &errmsg);
+    rc = sqlite3_exec([self sqliteHandle], [sql UTF8String], callback, context, &errmsg);
     
     if (errmsg && [self logsErrors]) {
         NSLog(@"Error inserting batch: %s", errmsg);
@@ -1458,6 +1471,7 @@ static NSString *FMDBEscapeSavePointName(NSString *savepointName) {
 #endif
 }
 
+#if defined(__BLOCKS__)
 - (NSError*)inSavePoint:(__attribute__((noescape)) void (^)(BOOL *rollback))block {
 #if SQLITE_VERSION_NUMBER >= 3007000
     static unsigned long savePointIdx = 0;
@@ -1489,6 +1503,7 @@ static NSString *FMDBEscapeSavePointName(NSString *savepointName) {
     return [NSError errorWithDomain:@"FMDatabase" code:0 userInfo:@{NSLocalizedDescriptionKey : errorMessage}];
 #endif
 }
+#endif
 
 - (BOOL)checkpoint:(FMDBCheckpointMode)checkpointMode error:(NSError * __autoreleasing *)error {
     return [self checkpoint:checkpointMode name:nil logFrameCount:NULL checkpointCount:NULL error:error];
@@ -1543,6 +1558,7 @@ static NSString *FMDBEscapeSavePointName(NSString *savepointName) {
 
 #pragma mark Callback function
 
+#if defined(__BLOCKS__)
 void FMDBBlockSQLiteCallBackFunction(sqlite3_context *context, int argc, sqlite3_value **argv); // -Wmissing-prototypes
 void FMDBBlockSQLiteCallBackFunction(sqlite3_context *context, int argc, sqlite3_value **argv) {
 #if ! __has_feature(objc_arc)
@@ -1580,6 +1596,7 @@ void FMDBBlockSQLiteCallBackFunction(sqlite3_context *context, int argc, sqlite3
     sqlite3_create_function([self sqliteHandle], [name UTF8String], arguments, SQLITE_UTF8, (__bridge void*)b, &FMDBBlockSQLiteCallBackFunction, 0x00, 0x00);
 #endif
 }
+#endif
 
 - (SqliteValueType)valueType:(void *)value {
     return sqlite3_value_type(value);
