@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "FMResultSet.h"
+#if defined(__BLOCKS__)
 #import "FMDatabasePool.h"
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
